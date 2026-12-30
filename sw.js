@@ -55,6 +55,13 @@ async function db(what, req, u) {
   return r.ok ? J({ ok: true }) : r;
 }
 
+// ---- spoken notes: sound goes to this site's own server, text comes back ----
+async function mic(req) {
+  const body = await req.text(), go = async f => { const t = await token(f); if (!t) return J({ error: 'login' }, 401);
+    return fetch(BASE + '_mic', { method: 'POST', headers: { authorization: `Bearer ${t}`, 'content-type': 'text/plain' }, body, cache: 'no-store' }); };
+  const r = await go(false); return r.status === 401 ? go(true) : r;
+}
+
 // ---- files ----
 let MAN = null, MANT = 0;
 const remote = path => api(`/storage/v1/object/authenticated/${WS.bucket}/${path.split('/').map(enc).join('/')}`);
@@ -97,5 +104,6 @@ self.addEventListener('fetch', e => {
   if (path === '' || path === 'index.html') { if (e.request.mode === 'navigate') e.respondWith(page(e.request).catch(() => fetch(e.request))); return; }
   if (path.startsWith('_auth/')) return safe(auth(path.slice(6), e.request));
   if (path.startsWith('_db/')) return safe(db(path.slice(4), e.request, u));
+  if (path === '_mic' && e.request.method === 'POST') return safe(mic(e.request));
   if (e.request.method === 'GET') safe(file(path, e.request));
 });
