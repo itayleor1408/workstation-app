@@ -68,7 +68,9 @@ const TYPES = { html: 'text/html; charset=utf-8', json: 'application/json', mp4:
 const typed = (b, path, more) => new Response(b, { headers: { 'content-type': TYPES[path.split('.').pop().toLowerCase()] || 'application/octet-stream', 'accept-ranges': 'bytes', ...more } });
 const inflight = new Map();
 async function whole(path, fresh) {           // the full file, from this device if its version did not change
-  const m = await manifest(fresh), v = m[path], c = await caches.open(CACHE), key = `${BASE}_f/${enc(path)}?v=${v || ''}`;
+  let m = await manifest(fresh);
+  if (!m[path] && m['index.html']) { m = await manifest(true); if (!m[path] && m['index.html']) return new Response('', { status: 404 }); }   // known to be missing: no download
+  const v = m[path], c = await caches.open(CACHE), key = `${BASE}_f/${enc(path)}?v=${v || ''}`;
   if (v) { const hit = await c.match(key); if (hit) return hit; }
   if (!inflight.has(key)) inflight.set(key, (async () => { try { const r = await remote(path); if (!r.ok) return { status: r.status };
       const b = await r.blob(); if (v) { try { const old = (await c.keys()).filter(k => k.url.includes(`/_f/${enc(path)}?`)); await Promise.all(old.map(k => c.delete(k))); await c.put(key, typed(b, path)); } catch (e) {} } return { b }; } finally { inflight.delete(key); } })());
