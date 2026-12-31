@@ -83,8 +83,23 @@ async function whole(path, fresh) {           // the full file, from this device
       const b = await r.blob(); if (v) { try { const old = (await c.keys()).filter(k => k.url.includes(`/_f/${enc(path)}?`)); await Promise.all(old.map(k => c.delete(k))); await c.put(key, typed(b, path)); } catch (e) {} } return { b }; } finally { inflight.delete(key); } })());
   const x = await inflight.get(key); return x.b ? typed(x.b, path) : new Response('', { status: x.status === 400 ? 404 : x.status });
 }
-async function file(path, req) {
-  const r = await whole(path, path.endsWith('.json')), h = req.headers.get('range'); if (!r.ok || !h) return r;
+// a clip that is not on the device yet: hand it over while it arrives (so the page can show progress) and keep a copy
+async function stream(path) {
+  let m = await manifest(); if (!m[path]) m = await manifest(true); if (!m[path]) return null;
+  const v = m[path], c = await caches.open(CACHE), key = `${BASE}_f/${enc(path)}?v=${v}`;
+  if (inflight.has(key) || await c.match(key)) return null;
+  const r = await remote(path); if (!r.ok || !r.body || inflight.has(key)) return null;
+  const copy = r.clone(), known = r.headers.get('content-length');
+  const p = (async () => { try { const b = await copy.blob(); try { const old = (await c.keys()).filter(k => k.url.includes(`/_f/${enc(path)}?`)); await Promise.all(old.map(k => c.delete(k))); await c.put(key, typed(b, path)); } catch (e) {} return { b }; } finally { inflight.delete(key); } })();
+  p.catch(() => {}); inflight.set(key, p);
+  // the size is not always in the answer, and the progress bar needs it
+  const len = known || await Promise.race([api(`/storage/v1/object/info/authenticated/${WS.bucket}/${path.split('/').map(enc).join('/')}`).then(x => x.ok ? x.json() : 0).then(x => x ? String(x.size || '') : ''), new Promise(k => setTimeout(k, 1500, ''))]).catch(() => '');
+  return { r: typed(r.body, path, len ? { 'content-length': len } : {}), p };
+}
+async function file(path, req, ev) {
+  if (path.endsWith('.mp4') && !req.headers.get('range')) { const x = await stream(path).catch(() => null); if (x) { ev.waitUntil(x.p.catch(() => {})); return x.r; } }
+  const r = await whole(path, path.endsWith('.json')), h = req.headers.get('range'); if (!r.ok) return r;
+  if (!h) { const b = await r.blob(); return typed(b, path, { 'content-length': String(b.size) }); }
   const b = await r.blob(), m = /bytes=(\d*)-(\d*)/.exec(h) || [], n = b.size;       // iPhone video needs real partial answers
   let s = m[1] ? +m[1] : Math.max(0, n - +(m[2] || 0)), e = m[1] && m[2] ? Math.min(+m[2], n - 1) : n - 1;
   if (s >= n) return new Response('', { status: 416, headers: { 'content-range': `bytes */${n}` } });
@@ -105,5 +120,5 @@ self.addEventListener('fetch', e => {
   if (path.startsWith('_auth/')) return safe(auth(path.slice(6), e.request));
   if (path.startsWith('_db/')) return safe(db(path.slice(4), e.request, u));
   if (path === '_mic' && e.request.method === 'POST') return safe(mic(e.request));
-  if (e.request.method === 'GET') safe(file(path, e.request));
+  if (e.request.method === 'GET') safe(file(path, e.request, e));
 });
